@@ -11,7 +11,7 @@
  *
  *   Worms64.exe [--game-dir DIR] [--user-dir DIR] [--start "D:\FMV\PLAY.EXE /args"] [--log FILE]
  *                   [--verbose N] [--fullscreen] [--no-intro] [--crt on|off] [--aspect 4:3|square]
- *                   [--widescreen on|off] [--hd-zoom on|off]
+ *                   [--widescreen on|off] [--hd-zoom on|off] [--hd-zoom-max 2..6]
  *
  * Worms reads the mouse as motion and draws its own pointer, so the window captures the mouse while it is
  * active: the system pointer is hidden and held on the picture.  Ctrl+F10 (or leaving the window with
@@ -122,6 +122,11 @@ static int g_view_w = 320; /* the width of the view asked for, in the game's pix
  * playfield come as dense frames (src/game/hdzoom.c), K x K pixels per game pixel, K from the picture's height */
 static int g_hdzoom = 1;
 
+/* HD zoom's largest K ([video] hdzoommax in Worms64.ini, or --hd-zoom-max): a zoomed-out frame costs about K x K,
+ * and the game slows down with its sound when a frame takes longer than its tick */
+#define HDZOOM_MAX_DEFAULT 4
+static int g_hdzoom_max = HDZOOM_MAX_DEFAULT;
+
 /* the client area's shape as a width of the view: 320 columns fill 4:3 (or 16:10 with square pixels) */
 static int view_width_for(int cw, int ch)
 {
@@ -145,6 +150,7 @@ static void update_view_width(HWND h)
         /* HD zoom's K: enough pixels for the picture's height (the game's 200 lines), at least 2 */
         RECT r = picture_rect(h);
         int k = g_hdzoom ? (int)((r.bottom - r.top + 199) / 200) : 0;
+        if (k > g_hdzoom_max) k = g_hdzoom_max;
         rt_set_hd_zoom(k == 1 ? 2 : k);
     }
 }
@@ -1541,6 +1547,7 @@ static void to_utf8(const wchar_t *w, char *out, int n)
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
 {
     int argc = 0, i, full = 0, crt_arg = -1, aspect_arg = -1, wide_arg = -1, hd_arg = -1; /* -1: as in Worms64.ini */
+    int hd_max_arg = -1;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     wchar_t game_dir[MAX_PATH * 2] = L"", user_dir[MAX_PATH * 2] = L"";
     static char start_u8[512];
@@ -1592,6 +1599,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
             i++;
         } else if (!wcscmp(a, L"--no-activate")) { /* tests: the window opens behind the one in use */
             show = SW_SHOWNOACTIVATE;
+        } else if (!wcscmp(a, L"--hd-zoom-max")) { /* 2..6: for this run */
+            hd_max_arg = _wtoi(v);
+            i++;
         } else if (!wcscmp(a, L"--no-intro")) {
             g_opt.no_intro = 1;
         }
@@ -1617,6 +1627,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show)
     if (wide_arg >= 0) g_wide = wide_arg;
     g_hdzoom = GetPrivateProfileIntW(L"video", L"hdzoom", 1, g_ini) != 0;
     if (hd_arg >= 0) g_hdzoom = hd_arg;
+    g_hdzoom_max = GetPrivateProfileIntW(L"video", L"hdzoommax", HDZOOM_MAX_DEFAULT, g_ini);
+    if (hd_max_arg >= 0) g_hdzoom_max = hd_max_arg;
+    g_hdzoom_max = g_hdzoom_max < 2 ? 2 : g_hdzoom_max > HDZOOM_MAX ? HDZOOM_MAX : g_hdzoom_max;
     CreateDirectoryW(user_dir, NULL);
     to_utf8(game_dir, g_game_dir_u8, (int)sizeof g_game_dir_u8);
     to_utf8(user_dir, g_user_dir_u8, (int)sizeof g_user_dir_u8);
