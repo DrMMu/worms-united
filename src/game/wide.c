@@ -66,6 +66,7 @@ enum { PASS_NONE, PASS_SIDE, PASS_OWN, PASS_LAYERS };
 static volatile int g_want;                /* the width asked for (set from the UI thread); 0: the game's own */
 static int g_pass, g_cam, g_left, g_w;     /* the run in progress, its camera, the wide view's left column, width */
 static int g_layers_done;
+static int g_trim;                         /* columns composed left of the view shown, 0..3 */
 static uint8_t g_layers[VIEW_H][WIDE_MAX]; /* the composed layers of this frame */
 static uint8_t g_layer_row[VIEW_H];
 static uint8_t g_out[VIEW_H][WIDE_MAX];    /* this frame's wide picture */
@@ -299,11 +300,13 @@ static int hook_frame(void)
     x = (int)RD32(CAM_X);
     if (w != 0 && RD32(ZOOM) != 0x10000u && RD32(PAGED) != 0u) return hook_frame_zoomed(x);
     if (w == 0 || RD32(ZOOM) != 0x10000u || RD32(PAGED) == 0u || x < 0 || x > WORLD_W - VIEW_W) return 0;
-    g_w = w;
+    g_w = w < WIDE_MAX - 4 ? w : WIDE_MAX - 4;
     g_left = x - (g_w - VIEW_W) / 2;
     if (g_left > WORLD_W - g_w) g_left = WORLD_W - g_w;
     if (g_left < 0) g_left = 0;
-    g_left &= ~3; /* the layers are read four columns at a time */
+    g_trim = g_left & 3; /* the layers are read four columns at a time: compose from the column before */
+    g_left -= g_trim;
+    if (g_trim) g_w += 4;
     off = x - g_left;
     g_layers_done = 0;
     if (g_debug & 2) memset(g_out, 0xFF, sizeof g_out);
@@ -327,9 +330,9 @@ static int hook_view_copy(void)
     page = (int)(((R.edx - 0xA0000u) >> 14) & 3u);
     take_window();
     hdzoom_drop_page(page);
-    for (r = 0; r < VIEW_H; r++) memcpy(g_page[page][r], g_out[r], (size_t)g_w);
-    g_page_w[page] = g_w;
-    g_page_x[page] = g_cam - g_left;
+    for (r = 0; r < VIEW_H; r++) memcpy(g_page[page][r], g_out[r] + g_trim, (size_t)(g_w - (g_trim ? 4 : 0)));
+    g_page_w[page] = g_w - (g_trim ? 4 : 0);
+    g_page_x[page] = g_cam - g_left - g_trim;
     nested = 1;
     vga_wide_owner++;
     PUSH32(0);
