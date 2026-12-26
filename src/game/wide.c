@@ -365,6 +365,7 @@ static int hook_sprite(Sprite *sp)
     for (r = 0; r < sp->h; r++) memcpy(before[r], M + VIEW + (uint32_t)(sp->y + r) * VIEW_W + sp->x, (size_t)sp->w);
     memcpy(g_save, M + DATA_LO, DATA_HI - DATA_LO);
     nested = 1;
+    rt_in_irq++; /* no interrupts (rt_poll returns at once): what they do would be lost with the memory put back */
     for (pass = 0; pass < 2; pass++) {
         if (pass) memcpy(M + DATA_LO, g_save, DATA_HI - DATA_LO);
         R = regs;
@@ -382,6 +383,7 @@ static int hook_sprite(Sprite *sp)
             }
         }
     }
+    rt_in_irq--;
     nested = 0;
     for (r = 0; r < sp->h; r++) memcpy(M + VIEW + (uint32_t)(sp->y + r) * VIEW_W + sp->x, before[r], (size_t)sp->w);
     sp->on = 1;
@@ -396,6 +398,28 @@ static void put_sprite(const Sprite *sp)
     for (r = 0; r < sp->h; r++)
         for (c = 0; c < sp->w; c++)
             if (sp->set[r][c]) g_out[sp->y + r][g_trim + sp->x + c] = sp->pix[r][c];
+}
+
+/* a step of the HUD in the game's own run of a zoomed-out frame: hdzoom.c is told what it draws, so that it stands
+ * in the wide picture where it does at one to one.  The step runs once, as ever, and its pixels are those that it
+ * changes (as at one to one, where the run without the HUD is compared): zoomed frames have no time to spare for
+ * more. */
+static int hook_zoom_hud(void (*draw)(void), int left)
+{
+    static int nested;
+    static uint8_t before[VIEW_H * VIEW_W], set[VIEW_H * VIEW_W];
+    const uint8_t *view = M + VIEW;
+    int i;
+    if (nested || g_pass != PASS_OWN || !hdzoom_hud_wanted()) return 0;
+    memcpy(before, view, sizeof before);
+    nested = 1;
+    PUSH32(0);
+    draw();
+    nested = 0;
+    for (i = 0; i < VIEW_H * VIEW_W; i++) set[i] = view[i] != before[i];
+    hdzoom_hud_add(before, view, set, left);
+    R.esp += 4u;
+    return 1;
 }
 
 /* 0x4371a7(eax = the picture, edx = a screen page): the game's copy of the playfield to the screen */
@@ -484,7 +508,23 @@ static int hook_hd_copy(void)
 
 int wrms_hook(uint32_t addr)
 {
+    static const struct {
+        uint32_t addr;
+        void (*draw)(void);
+        int left;
+    } HUD[] = {
+        {0x40118au, wrms_40118a, 1}, /* the turn's clock */
+        {0x40115cu, wrms_40115c, 1}, /* the grenade's tip */
+        {0x403f55u, wrms_403f55, 1}, /* the replay's R */
+        {0x403c99u, wrms_403c99, 0}, /* a blinking icon */
+        {0x4050fcu, wrms_4050fc, 0}, /* icons */
+        {0x4051c1u, wrms_4051c1, 0}, /* a blinking icon */
+        {0x43761fu, wrms_43761f, 0}, /* the line of text */
+        {0x4026f3u, wrms_4026f3, 0}, /* the teams' energy bars */
+    };
     int i;
+    for (i = 0; i < (int)(sizeof HUD / sizeof HUD[0]); i++)
+        if (HUD[i].addr == addr && hook_zoom_hud(HUD[i].draw, HUD[i].left)) return 1;
     switch (addr) {
     case 0x4052d1u:
         return hook_frame();
