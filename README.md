@@ -49,6 +49,9 @@ picture, with bars at the sides. The window opens 16:9; give it any shape you li
 squeezes the world into its 320x168 picture and drops up to half of its pixels. HD zoom draws those views at the
 window's resolution instead, from the game's full-detail landscape, worms and objects, so the landscape stays
 sharp and every world pixel the same size at every zoom level. The rest of the game is not touched.
+A zoomed-out frame costs about the square of the scale, so the scale is limited to 4; on a large screen where
+the game and its sound slow down while it zooms, lower it with `--hd-zoom-max 3` or `hdzoommax=3` under
+`[video]` in `Worms64.ini` (2 to 6).
 
 The game reads the mouse as motion, so the window holds the mouse while it is active. Its pointer is drawn by
 the port at the display's pace from the latest motion, not at the game's 25 frames a second, so it follows the
