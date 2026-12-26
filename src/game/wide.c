@@ -61,7 +61,17 @@ static const uint32_t FIXED[] = {
     0x4069a1u, /* the page flip */
 };
 
-enum { PASS_NONE, PASS_SIDE, PASS_OWN, PASS_LAYERS };
+/* steps used with the pointer: they stay in the game's own window.  The other fixed steps draw the HUD, which
+ * is moved to the left edge or the middle of the wide view */
+static const uint32_t KEEP[] = {
+    0x404a32u, /* the weapon panel */
+    0x404c24u, /* the weapon panel's highlight */
+    0x417f59u, /* the sliding panels over the whole view */
+};
+
+/* PASS_BARE: the game's own window once more, without the HUD; where the game's own run differs from it, there
+ * is HUD */
+enum { PASS_NONE, PASS_SIDE, PASS_OWN, PASS_LAYERS, PASS_BARE };
 
 static volatile int g_want;                /* the width asked for (set from the UI thread); 0: the game's own */
 static int g_pass, g_cam, g_left, g_w;     /* the run in progress, its camera, the wide view's left column, width */
@@ -70,7 +80,19 @@ static int g_trim;                         /* columns composed left of the view 
 static uint8_t g_layers[VIEW_H][WIDE_MAX]; /* the composed layers of this frame */
 static uint8_t g_layer_row[VIEW_H];
 static uint8_t g_out[VIEW_H][WIDE_MAX];    /* this frame's wide picture */
+static uint8_t g_bare[VIEW_H][VIEW_W];     /* the game's own window without the HUD */
 static uint8_t g_page[4][VIEW_H][WIDE_MAX];
+
+/* small fixed sprites that go to the left edge of the wide view, kept apart from the playfield: the grenade's tip
+ * above the logo and the blinking R of the instant replay.  A rectangle cut out of the HUD would take with it the
+ * text or team bars that cross their places in the middle. */
+typedef struct {
+    int x, y, w, h;
+    void (*draw)(void);
+    int on; /* drawn in this frame */
+    uint8_t pix[18][20], set[18][20];
+} Sprite;
+static Sprite g_tip = {44, 161, 20, 7, wrms_40115c}, g_replay = {8, 12, 16, 18, wrms_403f55};
 static int g_page_w[4], g_page_x[4];
 static uint8_t *g_save;
 static int g_debug = -1;
@@ -198,7 +220,7 @@ static int hook_compose(void)
 static int hook_layers(void)
 {
     int r, d;
-    if ((g_pass != PASS_SIDE && g_pass != PASS_OWN) || g_w == 0) return 0;
+    if ((g_pass != PASS_SIDE && g_pass != PASS_OWN && g_pass != PASS_BARE) || g_w == 0) return 0;
     if (!g_layers_done) {
         Cpu regs = R;
         int pass = g_pass;
@@ -243,7 +265,7 @@ static void take_window(void)
     for (r = 0; r < VIEW_H; r++) memcpy(g_out[r] + d, M + VIEW + (uint32_t)r * VIEW_W, VIEW_W);
 }
 
-static void side_window(int cam, int hd_col)
+static void side_window(int cam, int hd_col, int pass)
 {
     Cpu regs = R;
     if (g_save == NULL) g_save = (uint8_t *)malloc(DATA_HI - DATA_LO);
@@ -251,7 +273,7 @@ static void side_window(int cam, int hd_col)
     memcpy(g_save, M + DATA_LO, DATA_HI - DATA_LO);
     WR32(CAM_X, (uint32_t)cam);
     g_cam = cam;
-    g_pass = PASS_SIDE;
+    g_pass = pass;
     vga_inhibit++;
     rt_in_irq++; /* no interrupts: rt_poll returns at once */
     if (hd_col >= 0) hdzoom_side(hd_col);
@@ -261,8 +283,13 @@ static void side_window(int cam, int hd_col)
     vga_inhibit--;
     if (hd_col >= 0)
         hdzoom_side_done();
-    else
+    else {
         take_window();
+        if (pass == PASS_BARE) {
+            int r;
+            for (r = 0; r < VIEW_H; r++) memcpy(g_bare[r], M + VIEW + (uint32_t)r * VIEW_W, VIEW_W);
+        }
+    }
     memcpy(M + DATA_LO, g_save, DATA_HI - DATA_LO);
     R = regs;
 }
@@ -275,8 +302,8 @@ static int hook_frame_zoomed(int x)
     uint32_t zoom = RD32(ZOOM);
     int wc, off;
     if (!hdzoom_begin(x, zoom, &wc, &off)) return 0;
-    if (off > 0) side_window(x + (int)(((int64_t)(0 - off) * zoom) >> 16), 0);
-    if (off + VIEW_W < wc) side_window(x + (int)(((int64_t)(wc - VIEW_W - off) * zoom) >> 16), wc - VIEW_W);
+    if (off > 0) side_window(x + (int)(((int64_t)(0 - off) * zoom) >> 16), 0, PASS_SIDE);
+    if (off + VIEW_W < wc) side_window(x + (int)(((int64_t)(wc - VIEW_W - off) * zoom) >> 16), wc - VIEW_W, PASS_SIDE);
     WR32(CAM_X, (uint32_t)x);
     g_pass = PASS_OWN;
     PUSH32(0);
@@ -309,9 +336,11 @@ static int hook_frame(void)
     if (g_trim) g_w += 4;
     off = x - g_left;
     g_layers_done = 0;
+    g_tip.on = g_replay.on = 0;
     if (g_debug & 2) memset(g_out, 0xFF, sizeof g_out);
-    if (off > 0) side_window(g_left, -1);
-    if (off + VIEW_W < g_w) side_window(g_left + g_w - VIEW_W, -1);
+    if (off > 0) side_window(g_left, -1, PASS_SIDE);
+    if (off + VIEW_W < g_w) side_window(g_left + g_w - VIEW_W, -1, PASS_SIDE);
+    side_window(x, -1, PASS_BARE); /* last: it lies over the windows at the sides */
     g_cam = x;
     g_pass = PASS_OWN;
     PUSH32(0);
@@ -321,17 +350,103 @@ static int hook_frame(void)
     return 1;
 }
 
+/* a sprite's step in the game's own run of a wide frame: the sprite is taken, not left in the view
+ * (hook_view_copy puts it at the left edge).  Drawn over 0x00 and over 0xFF, its pixels are those that come out
+ * the same both times.  The game's memory is put back between the two, so the step counts once (the R's blink). */
+static int hook_sprite(Sprite *sp)
+{
+    static int nested;
+    uint8_t before[18][20];
+    Cpu regs = R;
+    int r, c, pass;
+    if (nested || g_pass != PASS_OWN || g_w == 0) return 0;
+    if (g_save == NULL) g_save = (uint8_t *)malloc(DATA_HI - DATA_LO);
+    if (g_save == NULL) return 0;
+    for (r = 0; r < sp->h; r++) memcpy(before[r], M + VIEW + (uint32_t)(sp->y + r) * VIEW_W + sp->x, (size_t)sp->w);
+    memcpy(g_save, M + DATA_LO, DATA_HI - DATA_LO);
+    nested = 1;
+    rt_in_irq++; /* no interrupts (rt_poll returns at once): what they do would be lost with the memory put back */
+    for (pass = 0; pass < 2; pass++) {
+        if (pass) memcpy(M + DATA_LO, g_save, DATA_HI - DATA_LO);
+        R = regs;
+        for (r = 0; r < sp->h; r++)
+            memset(M + VIEW + (uint32_t)(sp->y + r) * VIEW_W + sp->x, pass ? 0xFF : 0, (size_t)sp->w);
+        PUSH32(0);
+        sp->draw();
+        for (r = 0; r < sp->h; r++) {
+            const uint8_t *v = M + VIEW + (uint32_t)(sp->y + r) * VIEW_W + sp->x;
+            for (c = 0; c < sp->w; c++) {
+                if (pass == 0)
+                    sp->pix[r][c] = v[c];
+                else
+                    sp->set[r][c] = v[c] == sp->pix[r][c];
+            }
+        }
+    }
+    rt_in_irq--;
+    nested = 0;
+    for (r = 0; r < sp->h; r++) memcpy(M + VIEW + (uint32_t)(sp->y + r) * VIEW_W + sp->x, before[r], (size_t)sp->w);
+    sp->on = 1;
+    R.esp += 4u;
+    return 1;
+}
+
+static void put_sprite(const Sprite *sp)
+{
+    int r, c;
+    if (!sp->on) return;
+    for (r = 0; r < sp->h; r++)
+        for (c = 0; c < sp->w; c++)
+            if (sp->set[r][c]) g_out[sp->y + r][g_trim + sp->x + c] = sp->pix[r][c];
+}
+
+/* a step of the HUD in the game's own run of a zoomed-out frame: hdzoom.c is told what it draws, so that it stands
+ * in the wide picture where it does at one to one.  The step runs once, as ever, and its pixels are those that it
+ * changes (as at one to one, where the run without the HUD is compared): zoomed frames have no time to spare for
+ * more. */
+static int hook_zoom_hud(void (*draw)(void), int left)
+{
+    static int nested;
+    static uint8_t before[VIEW_H * VIEW_W], set[VIEW_H * VIEW_W];
+    const uint8_t *view = M + VIEW;
+    int i;
+    if (nested || g_pass != PASS_OWN || !hdzoom_hud_wanted()) return 0;
+    memcpy(before, view, sizeof before);
+    nested = 1;
+    PUSH32(0);
+    draw();
+    nested = 0;
+    for (i = 0; i < VIEW_H * VIEW_W; i++) set[i] = view[i] != before[i];
+    hdzoom_hud_add(before, view, set, left);
+    R.esp += 4u;
+    return 1;
+}
+
 /* 0x4371a7(eax = the picture, edx = a screen page): the game's copy of the playfield to the screen */
 static int hook_view_copy(void)
 {
     static int nested;
-    int page, r;
+    int page, r, shown, mid;
     if (nested || g_pass != PASS_OWN || g_w == 0 || R.eax != VIEW) return 0;
     page = (int)(((R.edx - 0xA0000u) >> 14) & 3u);
-    take_window();
+    /* the HUD: what the game's run has and the bare one has not.  The clock goes to the left edge, the rest
+     * (team bars, the weapon's name, messages) to the middle; the grenade's tip and the replay's R are put at the left edge last */
+    shown = g_w - (g_trim ? 4 : 0);
+    mid = g_trim + (shown - VIEW_W) / 2;
+    for (r = 0; r < VIEW_H; r++) {
+        const uint8_t *v = M + VIEW + (uint32_t)r * VIEW_W;
+        int c;
+        for (c = 0; c < VIEW_W; c++)
+            if (v[c] != g_bare[r][c]) {
+                int clock = c < 48 && r >= 128 && r < 154;
+                g_out[r][(clock ? g_trim : mid) + c] = v[c];
+            }
+    }
+    put_sprite(&g_tip);
+    put_sprite(&g_replay);
     hdzoom_drop_page(page);
-    for (r = 0; r < VIEW_H; r++) memcpy(g_page[page][r], g_out[r] + g_trim, (size_t)(g_w - (g_trim ? 4 : 0)));
-    g_page_w[page] = g_w - (g_trim ? 4 : 0);
+    for (r = 0; r < VIEW_H; r++) memcpy(g_page[page][r], g_out[r] + g_trim, (size_t)shown);
+    g_page_w[page] = shown;
     g_page_x[page] = g_cam - g_left - g_trim;
     nested = 1;
     vga_wide_owner++;
@@ -393,7 +508,23 @@ static int hook_hd_copy(void)
 
 int wrms_hook(uint32_t addr)
 {
+    static const struct {
+        uint32_t addr;
+        void (*draw)(void);
+        int left;
+    } HUD[] = {
+        {0x40118au, wrms_40118a, 1}, /* the turn's clock */
+        {0x40115cu, wrms_40115c, 1}, /* the grenade's tip */
+        {0x403f55u, wrms_403f55, 1}, /* the replay's R */
+        {0x403c99u, wrms_403c99, 0}, /* a blinking icon */
+        {0x4050fcu, wrms_4050fc, 0}, /* icons */
+        {0x4051c1u, wrms_4051c1, 0}, /* a blinking icon */
+        {0x43761fu, wrms_43761f, 0}, /* the line of text */
+        {0x4026f3u, wrms_4026f3, 0}, /* the teams' energy bars */
+    };
     int i;
+    for (i = 0; i < (int)(sizeof HUD / sizeof HUD[0]); i++)
+        if (HUD[i].addr == addr && hook_zoom_hud(HUD[i].draw, HUD[i].left)) return 1;
     switch (addr) {
     case 0x4052d1u:
         return hook_frame();
@@ -404,8 +535,14 @@ int wrms_hook(uint32_t addr)
     case 0x4371a7u:
         if (hook_view_copy()) return 1;
         return hook_hd_copy();
+    case 0x40115cu:
+        if (hook_sprite(&g_tip)) return 1;
+        break; /* the windows without the HUD leave it out (below) */
+    case 0x403f55u:
+        if (hook_sprite(&g_replay)) return 1;
+        break;
     case 0x417dacu: /* the pointer: drawn by the runtime (wide_pointer) */
-        if (g_pass != PASS_SIDE) {
+        if (g_pass != PASS_SIDE && g_pass != PASS_BARE) {
             int r;
             g_ptr_time = host_time_us();
             for (r = 0; r < 14; r++) memcpy(g_ptr_pic[r], M + PTR_PIC + (uint32_t)r * 320u, 16);
@@ -413,7 +550,7 @@ int wrms_hook(uint32_t addr)
         R.esp += 4u;
         return 1;
     case 0x417ce5u: /* the motion read is added to the pointer now */
-        if (g_pass != PASS_SIDE) mouse_seen();
+        if (g_pass != PASS_SIDE && g_pass != PASS_BARE) mouse_seen();
         return 0;
     case 0x432cf0u:
         return hdzoom_compose();
@@ -423,7 +560,10 @@ int wrms_hook(uint32_t addr)
         break;
     }
     /* a step of the frame function: in a window at the side, the ones that draw at fixed places are left out */
-    if (g_pass == PASS_SIDE) {
+    if (g_pass == PASS_SIDE || g_pass == PASS_BARE) {
+        if (g_pass == PASS_BARE)
+            for (i = 0; i < (int)(sizeof KEEP / sizeof KEEP[0]); i++)
+                if (KEEP[i] == addr) return 0;
         for (i = 0; i < g_nskip; i++)
             if (g_skip[i] == addr) {
                 R.esp += 4u;

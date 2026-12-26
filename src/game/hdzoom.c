@@ -87,6 +87,11 @@ static uint8_t g_spr[VIEW_H][VIEW_W];  /* what the game's objects drew, as compu
 static uint8_t g_sprf[VIEW_H][VIEW_W]; /* ... and where */
 static uint32_t g_col[3][DENSE_W];
 static Page g_page[4];
+/* the HUD of the run in progress, one layer for what goes to the middle [0] and one for what goes to the left
+ * edge [1]: they may cross in the game's 320 columns (the grenade's tip and the line of text) */
+static uint8_t g_hud[2][VIEW_H][VIEW_W], g_hset[2][VIEW_H][VIEW_W];
+/* where any of it lies: what was there before, and what the game's picture has there now */
+static uint8_t g_hany[VIEW_H][VIEW_W], g_under[VIEW_H][VIEW_W], g_top[VIEW_H][VIEW_W];
 
 extern void vga_palette(uint32_t *pal);
 extern uint8_t vga_wide_valid[4];
@@ -186,6 +191,8 @@ static int begin(uint32_t step, int cam)
     memset(g_sblk, 0, sizeof g_sblk);
     g_ov_used = 0;
     run_reset();
+    memset(g_hset, 0, sizeof g_hset);
+    memset(g_hany, 0, sizeof g_hany);
     g_open = 1;
     return 1;
 }
@@ -344,6 +351,43 @@ int hdzoom_sprite(void)
     return 0; /* the game's own call runs as well */
 }
 
+int hdzoom_hud_wanted(void)
+{
+    return g_open && g_side < 0 && RD32(ZOOM) != 0x10000u;
+}
+
+void hdzoom_hud_add(const uint8_t *under, const uint8_t *pix, const uint8_t *set, int left)
+{
+    int y, x;
+    for (y = 0; y < VIEW_H; y++)
+        for (x = 0; x < VIEW_W; x++) {
+            size_t i = (size_t)y * VIEW_W + (size_t)x;
+            if (!set[i]) continue;
+            if (!g_hany[y][x]) g_under[y][x] = under[i]; /* a step over an earlier one keeps what was first there */
+            g_hany[y][x] = 1;
+            g_top[y][x] = pix[i];
+            g_hud[left != 0][y][x] = pix[i];
+            g_hset[left != 0][y][x] = 1;
+        }
+}
+
+/* the HUD, at its place in the wide picture, as blocks */
+static void put_hud(uint8_t (*blk)[WIDE_MAX])
+{
+    int k = g_k, W = g_wc * k, l, y, x, i, j;
+    for (l = 0; l < 2; l++)
+        for (y = 0; y < VIEW_H; y++)
+            for (x = 0; x < VIEW_W; x++) {
+                int col;
+                if (!g_hset[l][y][x]) continue;
+                col = l ? x : (g_wc - VIEW_W) / 2 + x;
+                blk[y][col] = 1;
+                for (j = 0; j < k; j++)
+                    for (i = 0; i < k; i++)
+                        g_hd[(size_t)(y * k + j) * (size_t)W + (size_t)(col * k + i)] = g_hud[l][y][x];
+            }
+}
+
 /* what the run drew over its layers and objects, at its window `base` of the frame (leaving out columns skip0 up
  * to skip1): the game pixels to be blocks (into `blk`), drawn into `buf` (and marked in `mask`, when given) */
 static void blocks(int base, uint8_t *buf, uint8_t *mask, uint8_t (*blk)[WIDE_MAX], int skip0, int skip1)
@@ -355,6 +399,8 @@ static void blocks(int base, uint8_t *buf, uint8_t *mask, uint8_t (*blk)[WIDE_MA
             uint8_t v;
             if (col < 0 || col >= g_wc || (col >= skip0 && col < skip1)) continue;
             v = M[VIEW + (uint32_t)(y * VIEW_W + x)];
+            /* the game's own run (no mask): where the HUD still lies, what is under it (put_hud draws the HUD) */
+            if (mask == NULL && g_hany[y][x] && v == g_top[y][x]) v = g_under[y][x];
             keep = g_sprf[y][x] ? v == g_spr[y][x] : g_row[y] && v == g_lo[y][x];
             if (!keep) {
                 size_t at = (size_t)(y * k) * (size_t)W + (size_t)(col * k);
@@ -457,6 +503,9 @@ int hdzoom_view_ready(int page)
     }
     /* what the game drew over its layers and objects (and every row it did not compose), as blocks */
     blocks(g_off, g_hd, NULL, p->blk, 0, 0);
+    put_hud(p->blk);
+    memset(g_hset, 0, sizeof g_hset);
+    memset(g_hany, 0, sizeof g_hany);
     if (g_dump != NULL) dump(k);
     memcpy(p->pix, g_hd, (size_t)W * (size_t)(VIEW_H * k));
     for (x = 0; x < W; x++) p->wx[x] = x + 1 < W ? cover((int64_t)x - (int64_t)g_off * k, g_step, k) : 0;

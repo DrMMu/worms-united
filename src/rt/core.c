@@ -738,6 +738,40 @@ static void pointer32(uint32_t *pix, int stride, int x0, int k)
         }
 }
 
+/* Which pixel of the game's 320 x 32 status strip is shown at column x, row r of a strip ww wide: the logo at the
+ * left edge, the wind and power bars in the middle (at left + 160), the frame's right border at the right edge.
+ * Between them the background behind the bars is rebuilt from the rows that the bars leave free (3..5 above
+ * them, 29..27 below), mirrored down the strip and shifted sideways so that it does not repeat visibly. */
+static const uint8_t *strip_pixel(const uint8_t *strip, int x, int r, int ww, int left)
+{
+    static const uint8_t tile[6] = {3, 4, 5, 29, 28, 27};
+    int sx, sr = r;
+    if (x < 160)
+        sx = x;
+    else if (x >= ww - 6)
+        sx = 320 - (ww - x);
+    else if (x >= left + 160 && x < left + 314)
+        sx = x - left;
+    else {
+        /* d: the distance from the bars' part, so that the background goes on from it without a seam */
+        /* the background shades from light at the left to dark at the right, so each side repeats only the end
+         * of it that lies next to it */
+        int n = 36, d = x < left + 160 ? left + 159 - x : x - (left + 314);
+        int c = d % (2 * n), k, m;
+        if (c >= n) c = 2 * n - 1 - c;
+        if (x >= left + 160) c = n - 1 - c;
+        if (r >= 3 && r < 29) {
+            k = (r - 3) / 6;
+            m = (r - 3) % 6;
+            c = (c + 61 * k) % (2 * n);
+            if (c >= n) c = 2 * n - 1 - c;
+            sr = tile[(k & 1) ? 5 - m : m];
+        }
+        sx = (x < left + 160 ? 165 : 312 - n) + c;
+    }
+    return strip + sr * 320 + sx;
+}
+
 static void present(void)
 {
     int w = 0, h = 0;
@@ -749,16 +783,10 @@ static void present(void)
         n = hdzoom_rgb(vga_page(), g_pal, hd, &k, &wc, &off);
         if (n > 0) {
             /* the dense playfield, and below it the game's status strip in the middle, K x K pixels each */
-            int y, x, i, W = wc * k, left = (wc - 320) / 2 * k;
-            uint32_t dark = 0, best = 0xFFFFFFFFu;
-            for (i = 0; i < 256; i++) {
-                uint32_t lum = ((g_pal[i] >> 16) & 255u) * 3u + ((g_pal[i] >> 8) & 255u) * 6u + (g_pal[i] & 255u);
-                if (lum < best) best = lum, dark = g_pal[i];
-            }
+            int y, x, W = wc * k, left = (wc - 320) / 2 * k;
             for (y = n; y < 200 * k; y++) {
-                const uint8_t *s = g_frame + (y / k) * w;
                 uint32_t *o = hd + (size_t)y * (size_t)W;
-                for (x = 0; x < W; x++) o[x] = x >= left && x < left + 320 * k ? g_pal[s[(x - left) / k]] : dark;
+                for (x = 0; x < W; x++) o[x] = g_pal[*strip_pixel(g_frame + 168 * w, x / k, y / k - 168, wc, left / k)];
             }
             pointer32(hd, W, off, k);
             host_present_rgb(hd, W, 200 * k, k);
@@ -768,24 +796,17 @@ static void present(void)
         if (n > 0) {
             /* the wide playfield, and below it the game's status strip in the middle */
             static uint8_t wide[WIDE_MAX * 200];
-            int y, i, dark = 0, left = (ww - 320) / 2;
-            uint32_t best = 0xFFFFFFFFu;
-            for (i = 0; i < 256; i++) {
-                uint32_t lum = ((g_pal[i] >> 16) & 255u) * 3u + ((g_pal[i] >> 8) & 255u) * 6u + (g_pal[i] & 255u);
-                if (lum < best) best = lum, dark = i;
-            }
+            int y, x, left = (ww - 320) / 2;
             for (y = 0; y < n; y++) memcpy(wide + y * ww, rows + y * WIDE_MAX, (size_t)ww);
             for (; y < h; y++) {
-                memset(wide + y * ww, dark, (size_t)ww);
-                memcpy(wide + y * ww + left, g_frame + y * w, (size_t)w);
+                for (x = 0; x < ww; x++) wide[y * ww + x] = *strip_pixel(g_frame + 168 * w, x, y - 168, ww, left);
             }
             pointer8(wide, ww, wx);
             host_present(wide, ww, h, g_pal);
             return;
         }
     }
-    // if (w == 320 && h == 200 && vga_page() >= 0) pointer8(g_frame, 320, 0);
-	if (w == 320 && h == 200) pointer8(g_frame, 320, 0); /* also mode 13h: "double buffered screen" off */
+    if (w == 320 && h == 200) pointer8(g_frame, 320, 0); /* also mode 13h: "double buffered screen" off */
     host_present(g_frame, w, h, g_pal);
 #ifdef RT_TRACE_CALLS
     {

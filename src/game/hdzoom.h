@@ -27,6 +27,12 @@ int hdzoom_begin(int cam, uint32_t step, int *wc, int *off);
 void hdzoom_side(int col);
 void hdzoom_side_done(void);
 
+/* wide.c, the HUD of a zoomed-out frame: non-zero while the game's own run of one is drawn.  Then each step of the
+ * HUD hands over what it drew: the playfield picture before it (`under`) and the pixels it sets, VIEW_H rows of
+ * 320; `left`: it stands at the left edge of the wide picture, else in its middle */
+int hdzoom_hud_wanted(void);
+void hdzoom_hud_add(const uint8_t *under, const uint8_t *pix, const uint8_t *set, int left);
+
 /* the dense picture standing for screen page `page`, when it has one: writes it to `out` in the colours of `pal`
  * (0x00RRGGBB, wc * K a row) and returns its rows (168 * K; the 32 rows of the status strip below are the
  * game's), and gives K, its width wc in game pixels (320 up to WIDE_MAX) and the column `off` of the game's
